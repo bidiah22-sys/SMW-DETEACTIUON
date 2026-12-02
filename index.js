@@ -1,7 +1,7 @@
-// ╔══════════════════════════════════════════════════════════════╗
-// ║   𝗦𝗠𝗪 𝗜𝗢𝗦 — 𝗧𝗘𝗟𝗘𝗚𝗥𝗔𝗠 𝗖𝗢𝗡𝗧𝗥𝗢𝗟 & 𝟱-𝗞𝗘𝗬 𝗚𝗘𝗠𝗜𝗡𝗜 𝗔𝗜 𝗘𝗡𝗚𝗜𝗡𝗘    ║
-// ║   𝗧𝗲𝗹𝗲𝗴𝗿𝗮𝗺 𝗕𝘂𝘁𝘁𝗼𝗻𝘀 ➔ 𝗔𝗱𝗱 𝗡𝘂𝗺𝗯𝗲𝗿 ➔ 𝗥𝗲𝗻𝗱𝗲𝗿 𝗟𝗼𝗴𝘀 ➔ 𝗧𝗚 𝗖𝗮𝗿𝗱   ║
-// ╚══════════════════════════════════════════════════════════════╝
+// ╔══════════════════════════════════════════════════════════════════════╗
+// ║   𝗦𝗠𝗪 𝗜𝗢𝗦 — 𝗧𝗘𝗟𝗘𝗚𝗥𝗔𝗠 𝗖𝗢𝗡𝗧𝗥𝗢𝗟, 𝗣𝗔𝗜𝗥𝗜𝗡𝗚 & 𝟱-𝗞𝗘𝗬 𝗚𝗘𝗠𝗜𝗡𝗜 𝗔𝗜     ║
+// ║   𝟭𝟬𝟬% 𝗘𝗡𝗚𝗟𝗜𝗦𝗛 • 𝗔𝗡𝗬 𝗡𝗨𝗠𝗕𝗘𝗥 𝗣𝗔𝗜𝗥𝗜𝗡𝗚 • 𝗘𝗫𝗧𝗘𝗡𝗗𝗘𝗗 𝗟𝗢𝗚𝗜𝗡 𝗧𝗜𝗠𝗘𝗥      ║
+// ╚══════════════════════════════════════════════════════════════════════╝
 
 import makeWASocket, {
     useMultiFileAuthState,
@@ -23,10 +23,11 @@ import TelegramBot from 'node-telegram-bot-api';
 const BOT_NUMBER = (process.env.BOT_NUMBER || "").trim();
 const PING_MINUTES = 4;
 
-const MIN_SAFE_DELAY_MS   = 500;
-const DEFAULT_LOOP_MS     = 1200;
-const ANTI_BAN_JITTER_MS  = 120;
-const PAIR_LOGIN_WATCH_MS = 45000;
+const MIN_SAFE_DELAY_MS    = 500;
+const DEFAULT_LOOP_MS      = 1200;
+const ANTI_BAN_JITTER_MS   = 120;
+const PAIR_LOGIN_WATCH_MS  = 180000; // 3 minutes window so pairing code login never times out early
+const PAIR_CODE_RETRY_COUNT = 10;
 
 const AUTO_READ_MESSAGES      = true;
 const AUTO_REPLY_COOLDOWN_MS  = 600;
@@ -34,7 +35,7 @@ const UNSEEN_WAIT_ENABLED     = true;
 const UNSEEN_WAIT_DELAY_MS    = 12000;
 const UNSEEN_WAIT_COOLDOWN_MS = 10 * 60 * 1000;
 const MAX_WARNS_BEFORE_KICK   = 3;
-const MAX_RECONNECT_ATTEMPTS  = 12;
+const MAX_RECONNECT_ATTEMPTS  = 40;
 
 const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || "9098506215:AAFsHvtt0VpniPVYfhM-SbcpnTFHa0gNeOw";
 const TELEGRAM_ALLOWED_IDS = (process.env.TELEGRAM_ALLOWED_IDS || "")
@@ -50,13 +51,13 @@ const GEMINI_KEYS = [
     process.env.GEMINI_KEY_5 || "AQ.Ab8RN6Leaw0zcMXVMr02KKkGt_xIf8lew9oygcOzeUuEOr89DQ"
 ].map(k => String(k || '').trim()).filter(Boolean);
 
-const PATH_AUTH      = (phone) => `./sessions/smw_session_${phone}`;
-const PATH_USERS     = './store/users.json';
-const PATH_TIMING    = './store/timing.json';
-const PATH_PREFIX    = './store/prefix.json';
-const PATH_BOTS      = './store/bots.json';
-const PATH_STATE     = './store/state.json';
-const PATH_GC        = './store/gc_settings.json';
+const PATH_AUTH   = (phone) => `./sessions/smw_session_${phone}`;
+const PATH_USERS  = './store/users.json';
+const PATH_TIMING = './store/timing.json';
+const PATH_PREFIX = './store/prefix.json';
+const PATH_BOTS   = './store/bots.json';
+const PATH_STATE  = './store/state.json';
+const PATH_GC     = './store/gc_settings.json';
 // =========================================================================
 
 // =========================================================================
@@ -131,11 +132,11 @@ let cachedBaileysVersion = null;
 const BOOT_TS = Date.now();
 
 let runtimeState = readJson(PATH_STATE, {
-    botPaused: true,
+    botPaused: false,
     autoReplyChats: {},
     unseenWaitChats: {}
 });
-runtimeState.botPaused = true;
+runtimeState.botPaused = false;
 if (!runtimeState.autoReplyChats || typeof runtimeState.autoReplyChats !== 'object') {
     runtimeState.autoReplyChats = {};
 }
@@ -272,18 +273,18 @@ const pairingCodeCard = (title, cleanNum, formattedCode) => {
         `*${g('CODE')}*   : \`${formattedCode}\``,
         `*${g('PLAIN')}*  : \`${rawCode}\``,
         `*${g('STEPS')}*  : ${g('WHATSAPP > LINKED DEVICES')}`,
-        `*${g('LOGS')}*   : ${g('FROM RENDER LOGS')}`
+        `*${g('WINDOW')}* : ${g('3 MINUTES LOGIN READY')}`
     ]);
 };
 
-const GRAND_START_BANNER = () => boxCard(`⚡ 𝗦𝗠𝗪 𝗜𝗢𝗦 𝗦𝗧𝗔𝗥𝗧𝗘𝗗 ⚡`, [
-    `*${g('STATUS')}*      : 🟢 ${g('LIVE & FULL POWER')}`,
+const GRAND_START_BANNER = () => boxCard(`⚡ 𝗦𝗠𝗪 𝗜𝗢𝗦 𝗟𝗜𝗩𝗘 ⚡`, [
+    `*${g('STATUS')}*      : 🟢 ${g('RUNNING PERMANENTLY')}`,
     `*${g('AUTO REPLY')}*  : 🤖 ${g('CHAT SPECIFIC READY')}`,
     `*${g('LOOP ENGINE')}* : 🔥 ${g('ANC1-7 & TXT LIVE')}`,
     `*${g('AI CORE')}*     : 🧠 ${g('5-KEY GEMINI ACTIVE')}`
 ]);
 
-const KILL_ALL_BANNER = () => boxCard(`🛑 𝗦𝗠𝗪 𝗜𝗢𝗦 𝗞𝗜𝗟𝗟𝗘𝗗 🛑`, [
+const KILL_ALL_BANNER = () => boxCard(`🛑 𝗦𝗠𝗪 𝗜𝗢𝗦 𝗣𝗔𝗨𝗦𝗘𝗗 🛑`, [
     `*${g('LOOPS & REPLY')}* : ⏸️ ${g('STOPPED')}`,
     `*${g('SESSION')}*       : 🔗 ${g('STILL LIVE & SAFE')}`,
     `*${g('START AGAIN')}*   : ▶️ ${g('USE')} ${PREFIX}start`
@@ -300,7 +301,7 @@ const AUTO_REPLY_BANNER = (enabled) => boxCard(
 
 const BOTS_LIST_BANNER = (list) => boxCard(
     `📱 𝗦𝗠𝗪 𝗜𝗢𝗦 𝗕𝗢𝗧𝗦 (${list.length}) 📱`,
-    list.map((s, idx) => `*${idx + 1}.* +${s.phone} ➔ ${s.online ? `🟢 ${g('ONLINE')}` : s.pairingBusy ? `⚡ ${g('PAIRING')}` : `🟡 ${g('STANDBY')}`}`)
+    list.map((s, idx) => `*${idx + 1}.* +${s.phone} ➔ ${s.online ? `🟢 ${g('ONLINE')}` : s.pairingBusy ? `⚡ ${g('PAIRING')}` : `🟡 ${g('CONNECTING')}`}`)
 );
 
 const MENU_TEXT = () => boxCard(`🎀 𝗦𝗠𝗪 𝗜𝗢𝗦 𝗠𝗔𝗡𝗔𝗚𝗘𝗥 🚩`, [
@@ -384,7 +385,7 @@ class GeminiKeyRotator {
                         model: modelName,
                         generationConfig: { temperature }
                     });
-                    const res = await withTimeout(model.generateContent(promptText), 9000);
+                    const res = await withTimeout(model.generateContent(promptText), 10000);
                     const text = res?.response?.text()?.trim();
                     if (text) {
                         this.cursor = (keyIdx + 1) % this.keys.length;
@@ -411,7 +412,7 @@ class GeminiKeyRotator {
 
 const geminiRotator = new GeminiKeyRotator(GEMINI_KEYS);
 
-function withTimeout(promise, ms = 9000) {
+function withTimeout(promise, ms = 10000) {
     let timer;
     const timeout = new Promise((_, reject) => {
         timer = setTimeout(() => reject(new Error('Gemini timeout')), ms);
@@ -422,15 +423,15 @@ function withTimeout(promise, ms = 9000) {
 function buildDynamicFallbackReply(userText) {
     const clean = String(userText || '').trim().toLowerCase();
     if (/^(hi+|hello+|hey+|yo+|sup)\b/i.test(clean)) {
-        return "Hey there! What's up? How can I help you today?";
+        return "Hey there! What's up? How can I help you right now?";
     }
     if (/(how are you|what's up|whats up|sup|doing)/i.test(clean)) {
-        return "All good on my end! How are things going with you?";
+        return "Everything is running smoothly here! How are you doing?";
     }
     if (/(wait|hold|busy|seen)/i.test(clean)) {
-        return "Please wait a moment, I'll check and get back to you shortly.";
+        return "Please wait a moment, I'll check your message and reply shortly.";
     }
-    return "Got it! Tell me what you need and I'll help you out.";
+    return "Got it! Tell me what you need and I'll take care of it.";
 }
 
 async function generateMatchingLanguageReply(userText) {
@@ -492,7 +493,7 @@ async function getFastVersion() {
     if (cachedBaileysVersion) return cachedBaileysVersion;
     try {
         const p = fetchLatestBaileysVersion();
-        const t = new Promise(resolve => setTimeout(() => resolve(null), 2500));
+        const t = new Promise(resolve => setTimeout(() => resolve(null), 3500));
         const res = await Promise.race([p, t]);
         if (res?.version && Array.isArray(res.version) && res.version.length === 3) {
             cachedBaileysVersion = res.version;
@@ -505,7 +506,7 @@ async function getFastVersion() {
 // =========================================================================
 
 // =========================================================================
-// 5. SESSION & PAIRING WORKER (RENDER LOGS -> WHATSAPP & TELEGRAM)
+// 5. SESSION & PAIRING WORKER (ANY NUMBER -> RENDER LOGS -> LOGIN)
 // =========================================================================
 class Session {
     constructor(id, phone, hub, requesterJid = null, freshAuth = false, logOtpOnce = false, isPrimary = false) {
@@ -649,11 +650,11 @@ class Session {
     scheduleReconnect(reasonLabel = 'disconnect', customDelayMs = null) {
         if (this.stopped || this.reconnectTimer) return;
         if (this.reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
-            console.log(`[RECONNECT MAX] +${this.phone} (${reasonLabel})`);
-            return;
+            console.log(`[RECONNECT CYCLE RESET] +${this.phone} (${reasonLabel}) -> continuing reconnect loop`);
+            this.reconnectAttempts = 0;
         }
         this.reconnectAttempts += 1;
-        const backoffMs = customDelayMs ?? Math.min(12000, 1200 * Math.pow(1.4, this.reconnectAttempts - 1));
+        const backoffMs = customDelayMs ?? Math.min(10000, 1500 * Math.pow(1.2, Math.min(this.reconnectAttempts - 1, 10)));
         this.reconnectTimer = setTimeout(() => {
             this.reconnectTimer = null;
             if (!this.stopped) {
@@ -665,16 +666,16 @@ class Session {
 
     async requestRealSocketCode(sock) {
         let lastErr = null;
-        for (let attempt = 1; attempt <= 6; attempt++) {
+        for (let attempt = 1; attempt <= PAIR_CODE_RETRY_COUNT; attempt++) {
             try {
-                await delay(1000 * attempt);
+                await delay(1500 * Math.min(attempt, 4));
                 if (this.stopped || this.socket !== sock) {
                     throw new Error('Socket replaced or stopped during pairing');
                 }
                 if (!sock || typeof sock.requestPairingCode !== 'function') {
                     throw new Error('requestPairingCode not available on socket');
                 }
-                console.log(`[RENDER PAIR ATTEMPT ${attempt}] +${this.phone} requesting code from Render...`);
+                console.log(`[RENDER PAIR ATTEMPT ${attempt}/${PAIR_CODE_RETRY_COUNT}] +${this.phone} requesting code from Render...`);
                 const rawCode = await sock.requestPairingCode(this.phone);
                 const clean = String(rawCode || '').replace(/[^A-Z0-9]/gi, '').toUpperCase().slice(0, 8);
                 if (clean.length >= 6) {
@@ -688,7 +689,7 @@ class Session {
                 lastErr = new Error('Socket returned empty/short code');
             } catch (err) {
                 lastErr = err;
-                console.log(`[RENDER PAIR ERR ${attempt}] +${this.phone}:`, err?.message || err);
+                console.log(`[RENDER PAIR ERR ${attempt}/${PAIR_CODE_RETRY_COUNT}] +${this.phone}:`, err?.message || err);
             }
         }
         throw lastErr || new Error('Failed to fetch real pairing code from WhatsApp socket');
@@ -699,11 +700,11 @@ class Session {
         this.pairingWatchTimer = setTimeout(() => {
             this.pairingWatchTimer = null;
             if (this.stopped || this.online) return;
-            if (this.pairingBusy && !this.sessionReady) {
+            if (!this.sessionReady) {
                 this.pairingBusy = false;
                 this.connecting = false;
-                console.log(`[PAIR WATCHDOG] +${this.phone} reconnecting socket`);
-                this.scheduleReconnect('pairing_watchdog', 900);
+                console.log(`[PAIR WATCHDOG 180s] +${this.phone} extending login wait & reconnecting cleanly`);
+                this.scheduleReconnect('pairing_watchdog_extended', 1500);
             }
         }, PAIR_LOGIN_WATCH_MS);
     }
@@ -718,8 +719,9 @@ class Session {
             logger: pino({ level: "silent" }),
             printQRInTerminal: false,
             browser: Browsers.macOS("Safari"),
-            connectTimeoutMs: 60000,
-            defaultQueryTimeoutMs: 60000,
+            connectTimeoutMs: 90000,
+            defaultQueryTimeoutMs: 90000,
+            keepAliveIntervalMs: 25000,
             markOnlineOnConnect: false,
             syncFullHistory: false,
             msgRetryCounterCache: new Map(),
@@ -739,6 +741,7 @@ class Session {
                 console.log(`[RENDER SOCKET CONNECTING] +${this.phone}`);
             } else if (connection === "open") {
                 if (this.pairingWatchTimer) { clearTimeout(this.pairingWatchTimer); this.pairingWatchTimer = null; }
+                try { await saveCreds(); } catch {}
                 this.online = true;
                 this.connecting = false;
                 this.pairingBusy = false;
@@ -746,12 +749,12 @@ class Session {
                 this.reconnectAttempts = 0;
                 if (sock.user?.id) this.self = sock.user.id.split(':')[0] + '@s.whatsapp.net';
                 if (sock.user?.lid) this.selfLid = sock.user.lid.split(':')[0] + '@lid';
-                console.log(`[RENDER ONLINE] +${this.phone} linked & ready`);
+                console.log(`[RENDER ONLINE] +${this.phone} linked & live`);
                 this.hub?.notifyTelegram(
-                    `✅ *${bFnt('SESSION LINKED & ONLINE')}*\n` +
+                    `✅ *${bFnt('WHATSAPP LINKED & ONLINE')}*\n` +
                     `━━━━━━━━━━━━━━━━━━━━\n` +
-                    `• *${g('NUMBER')}*: \`+${this.phone}\`\n` +
-                    `• *${g('STATUS')}*: 🟢 *${g('CONNECTED')}*`
+                    `▸ *${g('NUMBER')}* : \`+${this.phone}\`\n` +
+                    `▸ *${g('STATUS')}* : 🟢 *${g('LIVE & READY')}*`
                 ).catch(() => {});
                 if (this.requesterJid) {
                     await this.sendInstant(this.requesterJid, boxCard(`✅ 𝗕𝗢𝗧 𝗟𝗜𝗡𝗞𝗘𝗗 ✅`, [
@@ -762,7 +765,6 @@ class Session {
             } else if (connection === "close") {
                 this.online = false;
                 this.connecting = false;
-                this.sessionReady = false;
                 if (this.stopped) return;
                 const statusCode = lastDisconnect?.error?.output?.statusCode;
                 const errMsg = lastDisconnect?.error?.message || '';
@@ -771,12 +773,18 @@ class Session {
                 if (statusCode === DisconnectReason.loggedOut) {
                     if (this.pairingWatchTimer) { clearTimeout(this.pairingWatchTimer); this.pairingWatchTimer = null; }
                     this.pairingBusy = false;
+                    this.sessionReady = false;
                     removeDirSafe(authDir);
                     return;
                 }
 
                 this.pairingBusy = false;
-                this.scheduleReconnect(statusCode === DisconnectReason.restartRequired ? 'restartRequired' : 'close', 700);
+                this.scheduleReconnect(
+                    statusCode === DisconnectReason.restartRequired || statusCode === 515
+                        ? 'stream_restart_515'
+                        : 'close',
+                    1500
+                );
             }
         });
 
@@ -809,6 +817,7 @@ class Session {
         try {
             const { sock } = await this.createSocket(authDir);
             const realCode = await this.requestRealSocketCode(sock);
+            this.pairingBusy = false;
             return realCode;
         } catch (err) {
             if (this.pairingWatchTimer) { clearTimeout(this.pairingWatchTimer); this.pairingWatchTimer = null; }
@@ -831,8 +840,8 @@ class Session {
             this.hub?.notifyTelegram(
                 `🔑 *${bFnt('RENDER PAIRING CODE')}*\n` +
                 `━━━━━━━━━━━━━━━━━━━━\n` +
-                `• *${g('NUMBER')}*: \`+${this.phone}\`\n` +
-                `• *${g('CODE')}*  : \`${code}\``
+                `▸ *${g('NUMBER')}* : \`+${this.phone}\`\n` +
+                `▸ *${g('CODE')}*   : \`${code}\``
             ).catch(() => {});
         } catch (err) {
             console.log(`[RENDER PRIMARY FAILED] +${this.phone}:`, err?.message || err);
@@ -964,7 +973,7 @@ class Session {
                         const online = [...this.hub.sessions.values()].filter(s => !s.stopped && s.online).length;
                         const loops = this.nameLoops.size + this.txtLoop.size;
                         await this.sendInstant(chat, boxCard(`📊 𝗘𝗡𝗚𝗜𝗡𝗘 𝗦𝗧𝗔𝗧𝗨𝗦 📊`, [
-                            `*${g('ENGINE')}* : ${runtimeState.botPaused ? `⏸️ ${g('PAUSED')}` : `🟢 ${g('ACTIVE')}`}`,
+                            `*${g('ENGINE')}* : ${runtimeState.botPaused ? `⏸️ ${g('PAUSED')}` : `🟢 ${g('LIVE')}`}`,
                             `*${g('BOTS')}*   : ${online}/${total} ${g('ONLINE')}`,
                             `*${g('LOOPS')}*  : ${loops} ${g('RUNNING')}`,
                             `*${g('AI KEYS')}*: ${geminiRotator.getKeyCount()} ${g('ROTATING')}`
@@ -1513,6 +1522,7 @@ class Hub {
     }
 
     async boot() {
+        this.resumeAllBots();
         const numbers = this.loadSavedNumbers();
         if (numbers.length === 0) return;
         this.saveNumbers(numbers);
@@ -1527,13 +1537,41 @@ class Hub {
     }
 }
 
-function setupTelegramControl(hub) {
+let activeTgBot = null;
+
+async function setupTelegramControl(hub) {
     if (!TELEGRAM_BOT_TOKEN) {
         console.log('[TELEGRAM] Token not configured');
         return;
     }
-    const tg = new TelegramBot(TELEGRAM_BOT_TOKEN, { polling: true });
+    if (activeTgBot) {
+        try { await activeTgBot.stopPolling(); } catch {}
+        activeTgBot = null;
+    }
+
+    const tg = new TelegramBot(TELEGRAM_BOT_TOKEN, {
+        polling: {
+            interval: 1500,
+            autoStart: true,
+            params: { timeout: 15 }
+        }
+    });
+    activeTgBot = tg;
     hub.attachTelegram(tg);
+
+    let conflictLoggedAt = 0;
+    tg.on('polling_error', (err) => {
+        const msg = String(err?.message || err || '');
+        if (msg.includes('409 Conflict')) {
+            const now = Date.now();
+            if (now - conflictLoggedAt > 30000) {
+                conflictLoggedAt = now;
+                console.log('[TELEGRAM 409 CONFLICT] Another instance is polling this bot token. Stop duplicate workers/instances.');
+            }
+            return;
+        }
+        console.log('[TELEGRAM POLLING ERR]', msg.slice(0, 180));
+    });
 
     const awaitingPhoneFor = new Set();
 
@@ -1567,12 +1605,12 @@ function setupTelegramControl(hub) {
         const text =
             `🎀 *${bFnt('SMW CONTROL CORE')}* 🚩\n` +
             `━━━━━━━━━━━━━━━━━━━━\n` +
-            `▸ *${g('ENGINE')}*  : ${runtimeState.botPaused ? `⏸️ *${g('STANDBY')}*` : `🟢 *${g('LIVE')}*`}\n` +
+            `▸ *${g('ENGINE')}*  : ${runtimeState.botPaused ? `⏸️ *${g('PAUSED')}*` : `🟢 *${g('LIVE PERMANENT')}*`}\n` +
             `▸ *${g('BOTS')}*    : *${onlineCnt}/${list.length} ${g('ONLINE')}*\n` +
             `▸ *${g('AI POOL')}* : *${geminiRotator.getKeyCount()} ${g('KEYS ACTIVE')}*\n` +
-            `▸ *${g('PAIRING')}* : *${g('RENDER LOGS')} ➔ ${g('TELEGRAM')}*\n` +
+            `▸ *${g('PAIRING')}* : *${g('ANY NUMBER')} ➔ ${g('RENDER LOGS')} ➔ ${g('TG')}*\n` +
             `━━━━━━━━━━━━━━━━━━━━\n` +
-            `_${g('SELECT AN ACTION BELOW TO ADD ANY NUMBER OR CONTROL ENGINE')}_`;
+            `_${g('USE BUTTONS BELOW TO PAIR ANY NUMBER OR MANAGE ENGINE')}_`;
         await tg.sendMessage(chatId, text, { parse_mode: 'Markdown', ...mainKeyboard });
     };
 
@@ -1585,7 +1623,7 @@ function setupTelegramControl(hub) {
                 `▸ *${g('EXAMPLE')}* : \`/addbot 919876543210\`\n` +
                 `▸ *${g('TIP')}*     : ${g('ENTER ANY VALID NUMBER WITH COUNTRY CODE')}`;
             if (editMessageId) {
-                await tg.editMessageText(invalidText, { chat_id: chatId, message_id: editMessageId, parse_mode: 'Markdown', ...mainKeyboard });
+                await tg.editMessageText(invalidText, { chat_id: chatId, message_id: editMessageId, parse_mode: 'Markdown', ...mainKeyboard }).catch(() => {});
             } else {
                 await tg.sendMessage(chatId, invalidText, { parse_mode: 'Markdown', ...mainKeyboard });
             }
@@ -1614,13 +1652,14 @@ function setupTelegramControl(hub) {
                 `▸ *${g('NUMBER')}* : \`+${cleanNum}\`\n` +
                 `▸ *${g('CODE')}*   : \`${code}\`\n` +
                 `▸ *${g('SOURCE')}* : ${g('RENDER LOGS')}\n` +
-                `▸ *${g('STEPS')}*  : ${g('WHATSAPP > LINKED DEVICES')}`;
+                `▸ *${g('WINDOW')}* : ${g('3 MINUTES LOGIN TIMER ACTIVE')}\n` +
+                `▸ *${g('STEPS')}*  : ${g('WHATSAPP > LINKED DEVICES > LINK WITH PHONE NUMBER')}`;
             await tg.editMessageText(readyText, {
                 chat_id: chatId,
                 message_id: targetMsgId,
                 parse_mode: 'Markdown',
                 ...mainKeyboard
-            });
+            }).catch(() => {});
         } catch (err) {
             const errText =
                 `❌ *${bFnt('PAIRING FAILED')}*\n` +
@@ -1632,7 +1671,7 @@ function setupTelegramControl(hub) {
                 message_id: targetMsgId,
                 parse_mode: 'Markdown',
                 ...mainKeyboard
-            });
+            }).catch(() => {});
         }
     };
 
@@ -1669,7 +1708,7 @@ function setupTelegramControl(hub) {
         } else if (query.data === 'tg_bots') {
             const list = [...hub.sessions.values()].filter(s => !s.stopped);
             const lines = list.length
-                ? list.map((s, i) => `▸ *${i + 1}.* \`+${s.phone}\` ➔ ${s.online ? `🟢 *${g('ONLINE')}*` : s.pairingBusy ? `⚡ *${g('PAIRING')}*` : `🟡 *${g('STANDBY')}*`}`)
+                ? list.map((s, i) => `▸ *${i + 1}.* \`+${s.phone}\` ➔ ${s.online ? `🟢 *${g('ONLINE')}*` : s.pairingBusy ? `⚡ *${g('PAIRING')}*` : `🟡 *${g('CONNECTING')}*`}`)
                 : [`▸ *${g('NO NUMBERS ADDED YET')}*`];
             await tg.sendMessage(
                 chatId,
@@ -1689,7 +1728,7 @@ function setupTelegramControl(hub) {
                 chatId,
                 `📊 *${bFnt('LIVE ENGINE TELEMETRY')}*\n` +
                 `━━━━━━━━━━━━━━━━━━━━\n` +
-                `▸ *${g('ENGINE')}*      : ${runtimeState.botPaused ? `⏸️ *${g('PAUSED')}*` : `🟢 *${g('RUNNING')}*`}\n` +
+                `▸ *${g('ENGINE')}*      : ${runtimeState.botPaused ? `⏸️ *${g('PAUSED')}*` : `🟢 *${g('LIVE PERMANENT')}*`}\n` +
                 `▸ *${g('SESSIONS')}*    : *${onlineCnt}/${list.length} ${g('ONLINE')}*\n` +
                 `▸ *${g('GEMINI KEYS')}* : *${geminiRotator.getKeyCount()} ${g('IN POOL')}*\n` +
                 `▸ *${g('UNSEEN WAIT')}* : *${UNSEEN_WAIT_ENABLED ? g('ENABLED') : g('DISABLED')}*`,
@@ -1735,8 +1774,9 @@ console.log(`
   Primary Bot       : ${CONFIGURED_BOT_NUMBER ? `+${CONFIGURED_BOT_NUMBER}` : 'TELEGRAM DIRECT ADD'}
   Gemini Keys Pool  : ${geminiRotator.getKeyCount()} Keys (${GEMINI_MODELS.join(', ')})
   Telegram Control  : ${TELEGRAM_BOT_TOKEN ? 'ENABLED' : 'DISABLED'}
-  Pairing Flow      : Render Logs -> Telegram & WhatsApp
-  Initial State     : STANDBY
+  Pairing Flow      : Any Number -> Render Logs -> Telegram & WhatsApp
+  Login Watch Window: ${PAIR_LOGIN_WATCH_MS / 1000}s
+  Initial State     : LIVE PERMANENT
   Port              : ${PORT}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 `);
@@ -1747,11 +1787,13 @@ process.on('unhandledRejection', err => console.log('[SAFE REJECTION]', err?.mes
 const hub = new Hub();
 
 process.on('SIGTERM', async () => {
+    if (activeTgBot) { try { await activeTgBot.stopPolling(); } catch {} }
     await hub.shutdownAll();
     process.exit(0);
 });
 
 process.on('SIGINT', async () => {
+    if (activeTgBot) { try { await activeTgBot.stopPolling(); } catch {} }
     await hub.shutdownAll();
     process.exit(0);
 });
@@ -1759,6 +1801,6 @@ process.on('SIGINT', async () => {
 app.listen(PORT, async () => {
     console.log(`[SERVER] Listening on port ${PORT}`);
     startKeepAlive();
-    setupTelegramControl(hub);
+    await setupTelegramControl(hub);
     await hub.boot();
 });
