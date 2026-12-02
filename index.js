@@ -1,6 +1,6 @@
 // ╔══════════════════════════════════════════════════════════════════════╗
 // ║   𝗦𝗠𝗪 𝗜𝗢𝗦 — 𝗧𝗘𝗟𝗘𝗚𝗥𝗔𝗠 𝗖𝗢𝗡𝗧𝗥𝗢𝗟, 𝗣𝗔𝗜𝗥𝗜𝗡𝗚 & 𝟱-𝗞𝗘𝗬 𝗚𝗘𝗠𝗜𝗡𝗜 𝗔𝗜     ║
-// ║   𝟭𝟬𝟬% 𝗘𝗡𝗚𝗟𝗜𝗦𝗛 • 𝗔𝗡𝗬 𝗡𝗨𝗠𝗕𝗘𝗥 𝗣𝗔𝗜𝗥𝗜𝗡𝗚 • 𝗘𝗫𝗧𝗘𝗡𝗗𝗘𝗗 𝗟𝗢𝗚𝗜𝗡 𝗧𝗜𝗠𝗘𝗥      ║
+// ║   𝟭𝟬𝟬% 𝗘𝗡𝗚𝗟𝗜𝗦𝗛 • 𝗘𝗫𝗔𝗖𝗧 𝗖𝗢𝗨𝗡𝗧𝗥𝗬 𝗖𝗢𝗗𝗘 • 𝗜𝗣𝗛𝗢𝗡𝗘 𝗦𝗔𝗙𝗔𝗥𝗜 𝗕𝗥𝗢𝗪𝗦𝗘𝗥    ║
 // ╚══════════════════════════════════════════════════════════════════════╝
 
 import makeWASocket, {
@@ -8,7 +8,6 @@ import makeWASocket, {
     DisconnectReason,
     delay,
     fetchLatestBaileysVersion,
-    Browsers,
     extractMessageContent
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
@@ -23,11 +22,12 @@ import TelegramBot from 'node-telegram-bot-api';
 const BOT_NUMBER = (process.env.BOT_NUMBER || "").trim();
 const PING_MINUTES = 4;
 
-const MIN_SAFE_DELAY_MS    = 500;
-const DEFAULT_LOOP_MS      = 1200;
-const ANTI_BAN_JITTER_MS   = 120;
-const PAIR_LOGIN_WATCH_MS  = 180000; // 3 minutes window so pairing code login never times out early
-const PAIR_CODE_RETRY_COUNT = 10;
+const MIN_SAFE_DELAY_MS     = 500;
+const DEFAULT_LOOP_MS       = 1200;
+const ANTI_BAN_JITTER_MS    = 120;
+const PAIR_LOGIN_WATCH_MS   = 180000;
+const PAIR_CODE_RETRY_COUNT = 8;
+const IPHONE_BROWSER        = ["iPhone", "Safari", "18.2"];
 
 const AUTO_READ_MESSAGES      = true;
 const AUTO_REPLY_COOLDOWN_MS  = 600;
@@ -35,7 +35,7 @@ const UNSEEN_WAIT_ENABLED     = true;
 const UNSEEN_WAIT_DELAY_MS    = 12000;
 const UNSEEN_WAIT_COOLDOWN_MS = 10 * 60 * 1000;
 const MAX_WARNS_BEFORE_KICK   = 3;
-const MAX_RECONNECT_ATTEMPTS  = 40;
+const MAX_RECONNECT_ATTEMPTS  = 30;
 
 const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || "9098506215:AAFsHvtt0VpniPVYfhM-SbcpnTFHa0gNeOw";
 const TELEGRAM_ALLOWED_IDS = (process.env.TELEGRAM_ALLOWED_IDS || "")
@@ -61,7 +61,7 @@ const PATH_GC     = './store/gc_settings.json';
 // =========================================================================
 
 // =========================================================================
-// 2. STORAGE & PHONE NORMALIZATION
+// 2. STORAGE & STRICT COUNTRY-CODE PHONE NORMALIZATION
 // =========================================================================
 try {
     fs.mkdirSync('./store', { recursive: true });
@@ -95,18 +95,14 @@ function removeDirSafe(dirPath) {
     } catch {}
 }
 
+// Preserves the exact country code provided by the user without forcing +91
 function normalizeStrictPhone(rawInput) {
     if (!rawInput) return '';
     let digits = String(rawInput).trim().replace(/[^\d+]/g, '');
     if (digits.startsWith('+')) digits = digits.slice(1);
     digits = digits.replace(/\D/g, '');
     if (digits.startsWith('00')) digits = digits.slice(2);
-    if (digits.length === 10) {
-        digits = `91${digits}`;
-    } else if (digits.length > 10 && digits.startsWith('0')) {
-        digits = digits.replace(/^0+/, '');
-    }
-    if (!/^[1-9]\d{6,14}$/.test(digits)) return '';
+    if (!/^[1-9]\d{7,14}$/.test(digits)) return '';
     return digits;
 }
 
@@ -269,11 +265,11 @@ const boxCard = (header, rows) => {
 const pairingCodeCard = (title, cleanNum, formattedCode) => {
     const rawCode = String(formattedCode || '').replace(/[^A-Z0-9]/gi, '');
     return boxCard(title, [
-        `*${g('NUMBER')}* : +${cleanNum}`,
-        `*${g('CODE')}*   : \`${formattedCode}\``,
-        `*${g('PLAIN')}*  : \`${rawCode}\``,
-        `*${g('STEPS')}*  : ${g('WHATSAPP > LINKED DEVICES')}`,
-        `*${g('WINDOW')}* : ${g('3 MINUTES LOGIN READY')}`
+        `*${g('NUMBER')}*  : +${cleanNum}`,
+        `*${g('CODE')}*    : \`${formattedCode}\``,
+        `*${g('PLAIN')}*   : \`${rawCode}\``,
+        `*${g('BROWSER')}* : ${g('IPHONE SAFARI')}`,
+        `*${g('STEPS')}*   : ${g('WHATSAPP > LINKED DEVICES')}`
     ]);
 };
 
@@ -506,7 +502,7 @@ async function getFastVersion() {
 // =========================================================================
 
 // =========================================================================
-// 5. SESSION & PAIRING WORKER (ANY NUMBER -> RENDER LOGS -> LOGIN)
+// 5. SESSION & PAIRING WORKER (EXACT COUNTRY CODE + IPHONE BROWSER)
 // =========================================================================
 class Session {
     constructor(id, phone, hub, requesterJid = null, freshAuth = false, logOtpOnce = false, isPrimary = false) {
@@ -650,11 +646,11 @@ class Session {
     scheduleReconnect(reasonLabel = 'disconnect', customDelayMs = null) {
         if (this.stopped || this.reconnectTimer) return;
         if (this.reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
-            console.log(`[RECONNECT CYCLE RESET] +${this.phone} (${reasonLabel}) -> continuing reconnect loop`);
+            console.log(`[RECONNECT CYCLE RESET] +${this.phone} (${reasonLabel}) -> retrying`);
             this.reconnectAttempts = 0;
         }
         this.reconnectAttempts += 1;
-        const backoffMs = customDelayMs ?? Math.min(10000, 1500 * Math.pow(1.2, Math.min(this.reconnectAttempts - 1, 10)));
+        const backoffMs = customDelayMs ?? Math.min(10000, 1800 * Math.pow(1.2, Math.min(this.reconnectAttempts - 1, 10)));
         this.reconnectTimer = setTimeout(() => {
             this.reconnectTimer = null;
             if (!this.stopped) {
@@ -675,7 +671,7 @@ class Session {
                 if (!sock || typeof sock.requestPairingCode !== 'function') {
                     throw new Error('requestPairingCode not available on socket');
                 }
-                console.log(`[RENDER PAIR ATTEMPT ${attempt}/${PAIR_CODE_RETRY_COUNT}] +${this.phone} requesting code from Render...`);
+                console.log(`[RENDER PAIR ATTEMPT ${attempt}/${PAIR_CODE_RETRY_COUNT}] +${this.phone} (iPhone Safari) requesting code...`);
                 const rawCode = await sock.requestPairingCode(this.phone);
                 const clean = String(rawCode || '').replace(/[^A-Z0-9]/gi, '').toUpperCase().slice(0, 8);
                 if (clean.length >= 6) {
@@ -703,7 +699,7 @@ class Session {
             if (!this.sessionReady) {
                 this.pairingBusy = false;
                 this.connecting = false;
-                console.log(`[PAIR WATCHDOG 180s] +${this.phone} extending login wait & reconnecting cleanly`);
+                console.log(`[PAIR WATCHDOG 180s] +${this.phone} extending login window & reconnecting`);
                 this.scheduleReconnect('pairing_watchdog_extended', 1500);
             }
         }, PAIR_LOGIN_WATCH_MS);
@@ -718,7 +714,7 @@ class Session {
             version,
             logger: pino({ level: "silent" }),
             printQRInTerminal: false,
-            browser: Browsers.macOS("Safari"),
+            browser: IPHONE_BROWSER,
             connectTimeoutMs: 90000,
             defaultQueryTimeoutMs: 90000,
             keepAliveIntervalMs: 25000,
@@ -738,7 +734,7 @@ class Session {
 
             if (connection === "connecting") {
                 this.connecting = true;
-                console.log(`[RENDER SOCKET CONNECTING] +${this.phone}`);
+                console.log(`[RENDER SOCKET CONNECTING] +${this.phone} [iPhone Safari]`);
             } else if (connection === "open") {
                 if (this.pairingWatchTimer) { clearTimeout(this.pairingWatchTimer); this.pairingWatchTimer = null; }
                 try { await saveCreds(); } catch {}
@@ -753,8 +749,9 @@ class Session {
                 this.hub?.notifyTelegram(
                     `✅ *${bFnt('WHATSAPP LINKED & ONLINE')}*\n` +
                     `━━━━━━━━━━━━━━━━━━━━\n` +
-                    `▸ *${g('NUMBER')}* : \`+${this.phone}\`\n` +
-                    `▸ *${g('STATUS')}* : 🟢 *${g('LIVE & READY')}*`
+                    `▸ *${g('NUMBER')}*  : \`+${this.phone}\`\n` +
+                    `▸ *${g('BROWSER')}* : ${g('IPHONE SAFARI')}\n` +
+                    `▸ *${g('STATUS')}*  : 🟢 *${g('LIVE & READY')}*`
                 ).catch(() => {});
                 if (this.requesterJid) {
                     await this.sendInstant(this.requesterJid, boxCard(`✅ 𝗕𝗢𝗧 𝗟𝗜𝗡𝗞𝗘𝗗 ✅`, [
@@ -778,12 +775,17 @@ class Session {
                     return;
                 }
 
+                // Keep active socket briefly if pairing code was just issued so user can submit code on phone
+                if (this.lastRealCode && !this.sessionReady && this.reconnectAttempts === 0) {
+                    await delay(3000);
+                }
+
                 this.pairingBusy = false;
                 this.scheduleReconnect(
                     statusCode === DisconnectReason.restartRequired || statusCode === 515
                         ? 'stream_restart_515'
                         : 'close',
-                    1500
+                    1800
                 );
             }
         });
@@ -1607,10 +1609,10 @@ async function setupTelegramControl(hub) {
             `━━━━━━━━━━━━━━━━━━━━\n` +
             `▸ *${g('ENGINE')}*  : ${runtimeState.botPaused ? `⏸️ *${g('PAUSED')}*` : `🟢 *${g('LIVE PERMANENT')}*`}\n` +
             `▸ *${g('BOTS')}*    : *${onlineCnt}/${list.length} ${g('ONLINE')}*\n` +
-            `▸ *${g('AI POOL')}* : *${geminiRotator.getKeyCount()} ${g('KEYS ACTIVE')}*\n` +
-            `▸ *${g('PAIRING')}* : *${g('ANY NUMBER')} ➔ ${g('RENDER LOGS')} ➔ ${g('TG')}*\n` +
+            `▸ *${g('BROWSER')}* : *${g('IPHONE SAFARI')}*\n` +
+            `▸ *${g('PAIRING')}* : *${g('COUNTRY CODE')} ➔ ${g('RENDER LOGS')} ➔ ${g('TG')}*\n` +
             `━━━━━━━━━━━━━━━━━━━━\n` +
-            `_${g('USE BUTTONS BELOW TO PAIR ANY NUMBER OR MANAGE ENGINE')}_`;
+            `_${g('SEND NUMBER WITH COUNTRY CODE TO PAIR')}_`;
         await tg.sendMessage(chatId, text, { parse_mode: 'Markdown', ...mainKeyboard });
     };
 
@@ -1620,8 +1622,8 @@ async function setupTelegramControl(hub) {
             const invalidText =
                 `❌ *${bFnt('INVALID PHONE NUMBER')}*\n` +
                 `━━━━━━━━━━━━━━━━━━━━\n` +
-                `▸ *${g('EXAMPLE')}* : \`/addbot 919876543210\`\n` +
-                `▸ *${g('TIP')}*     : ${g('ENTER ANY VALID NUMBER WITH COUNTRY CODE')}`;
+                `▸ *${g('FORMAT')}*  : ${g('INCLUDE COUNTRY CODE')}\n` +
+                `▸ *${g('EXAMPLE')}* : \`/addbot 919876543210\``;
             if (editMessageId) {
                 await tg.editMessageText(invalidText, { chat_id: chatId, message_id: editMessageId, parse_mode: 'Markdown', ...mainKeyboard }).catch(() => {});
             } else {
@@ -1633,8 +1635,9 @@ async function setupTelegramControl(hub) {
         const loadingText =
             `⏳ *${bFnt('REQUESTING PAIRING CODE')}*\n` +
             `━━━━━━━━━━━━━━━━━━━━\n` +
-            `▸ *${g('NUMBER')}* : \`+${cleanNum}\`\n` +
-            `▸ *${g('STAGE')}*  : ${g('GENERATING IN RENDER LOGS')}`;
+            `▸ *${g('NUMBER')}*  : \`+${cleanNum}\`\n` +
+            `▸ *${g('BROWSER')}* : ${g('IPHONE SAFARI')}\n` +
+            `▸ *${g('STAGE')}*   : ${g('GENERATING IN RENDER LOGS')}`;
 
         let targetMsgId = editMessageId;
         if (targetMsgId) {
@@ -1649,11 +1652,11 @@ async function setupTelegramControl(hub) {
             const readyText =
                 `🔑 *${bFnt('PAIRING CODE READY')}*\n` +
                 `━━━━━━━━━━━━━━━━━━━━\n` +
-                `▸ *${g('NUMBER')}* : \`+${cleanNum}\`\n` +
-                `▸ *${g('CODE')}*   : \`${code}\`\n` +
-                `▸ *${g('SOURCE')}* : ${g('RENDER LOGS')}\n` +
-                `▸ *${g('WINDOW')}* : ${g('3 MINUTES LOGIN TIMER ACTIVE')}\n` +
-                `▸ *${g('STEPS')}*  : ${g('WHATSAPP > LINKED DEVICES > LINK WITH PHONE NUMBER')}`;
+                `▸ *${g('NUMBER')}*  : \`+${cleanNum}\`\n` +
+                `▸ *${g('CODE')}*    : \`${code}\`\n` +
+                `▸ *${g('BROWSER')}* : ${g('IPHONE SAFARI')}\n` +
+                `▸ *${g('SOURCE')}*  : ${g('RENDER LOGS')}\n` +
+                `▸ *${g('STEPS')}*   : ${g('WHATSAPP > LINKED DEVICES > LINK WITH PHONE NUMBER')}`;
             await tg.editMessageText(readyText, {
                 chat_id: chatId,
                 message_id: targetMsgId,
@@ -1701,7 +1704,7 @@ async function setupTelegramControl(hub) {
                 chatId,
                 `📲 *${bFnt('SEND WHATSAPP NUMBER')}*\n` +
                 `━━━━━━━━━━━━━━━━━━━━\n` +
-                `▸ *${g('INPUT')}* : ${g('TYPE ANY INDIAN OR INTERNATIONAL NUMBER')}\n` +
+                `▸ *${g('INPUT')}* : ${g('ENTER FULL NUMBER WITH COUNTRY CODE')}\n` +
                 `▸ *${g('FLOW')}*  : ${g('RENDER LOGS CODE ➔ TELEGRAM CARD')}`,
                 { parse_mode: 'Markdown' }
             );
@@ -1772,9 +1775,10 @@ console.log(`
 ◈  𝗦𝗠𝗪 𝗜𝗢𝗦 — 𝗥𝗘𝗡𝗗𝗘𝗥 + 𝗪𝗛𝗔𝗧𝗦𝗔𝗣𝗣 + 𝗧𝗘𝗟𝗘𝗚𝗥𝗔𝗠 𝗘𝗡𝗚𝗜𝗡𝗘 ⚡
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
   Primary Bot       : ${CONFIGURED_BOT_NUMBER ? `+${CONFIGURED_BOT_NUMBER}` : 'TELEGRAM DIRECT ADD'}
+  Browser Profile   : ${IPHONE_BROWSER.join(' / ')}
   Gemini Keys Pool  : ${geminiRotator.getKeyCount()} Keys (${GEMINI_MODELS.join(', ')})
   Telegram Control  : ${TELEGRAM_BOT_TOKEN ? 'ENABLED' : 'DISABLED'}
-  Pairing Flow      : Any Number -> Render Logs -> Telegram & WhatsApp
+  Pairing Flow      : Exact Country Code -> Render Logs -> TG
   Login Watch Window: ${PAIR_LOGIN_WATCH_MS / 1000}s
   Initial State     : LIVE PERMANENT
   Port              : ${PORT}
