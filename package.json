@@ -1,19 +1,16 @@
 {
   "name": "smw-ios-whatsapp-manager",
-  "version": "18.0.0",
+  "version": "1.0.0",
   "type": "module",
-  "description": "SMW IOS WhatsApp Manager v18 (101% Auto-Reply, Clean Layouts & Zero-Crash Core)",
   "main": "index.js",
-  "engines": {
-    "node": ">=18"
-  },
   "scripts": {
     "start": "node index.js"
   },
   "dependencies": {
+    "@whiskeysockets/baileys": "latest",
     "@google/generative-ai": "^0.21.0",
-    "@whiskeysockets/baileys": "^6.7.20",
-    "express": "^4.21.2",
-    "pino": "^9.6.0"
+    "express": "^4.21.0",
+    "node-telegram-bot-api": "^0.66.0",
+    "pino": "^9.5.0"
   }
 }
