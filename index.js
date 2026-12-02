@@ -1,6 +1,6 @@
 // ╔══════════════════════════════════════════════════════════════╗
-// ║         𝗦𝗠𝗪 𝗜𝗢𝗦 — RENDER LOGS TO WHATSAPP PAIRING ENGINE     ║
-// ║    !start -> !addbot <num> -> Render Logs Code -> WA Chat     ║
+// ║   𝗦𝗠𝗪 𝗜𝗢𝗦 — 𝗧𝗘𝗟𝗘𝗚𝗥𝗔𝗠 𝗖𝗢𝗡𝗧𝗥𝗢𝗟 & 𝟱-𝗞𝗘𝗬 𝗚𝗘𝗠𝗜𝗡𝗜 𝗔𝗜 𝗘𝗡𝗚𝗜𝗡𝗘    ║
+// ║   𝗧𝗲𝗹𝗲𝗴𝗿𝗮𝗺 𝗕𝘂𝘁𝘁𝗼𝗻𝘀 ➔ 𝗔𝗱𝗱 𝗡𝘂𝗺𝗯𝗲𝗿 ➔ 𝗥𝗲𝗻𝗱𝗲𝗿 𝗟𝗼𝗴𝘀 ➔ 𝗧𝗚 𝗖𝗮𝗿𝗱   ║
 // ╚══════════════════════════════════════════════════════════════╝
 
 import makeWASocket, {
@@ -15,11 +15,12 @@ import pino from 'pino';
 import fs from 'fs';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import express from 'express';
+import TelegramBot from 'node-telegram-bot-api';
 
 // =========================================================================
 // 1. CONFIGURATION
 // =========================================================================
-const BOT_NUMBER = process.env.BOT_NUMBER || "+9647882064284";
+const BOT_NUMBER = (process.env.BOT_NUMBER || "").trim();
 const PING_MINUTES = 4;
 
 const MIN_SAFE_DELAY_MS   = 500;
@@ -27,10 +28,27 @@ const DEFAULT_LOOP_MS     = 1200;
 const ANTI_BAN_JITTER_MS  = 120;
 const PAIR_LOGIN_WATCH_MS = 45000;
 
-const AUTO_READ_MESSAGES     = true;
-const AUTO_REPLY_COOLDOWN_MS = 600;
-const MAX_WARNS_BEFORE_KICK  = 3;
-const MAX_RECONNECT_ATTEMPTS = 12;
+const AUTO_READ_MESSAGES      = true;
+const AUTO_REPLY_COOLDOWN_MS  = 600;
+const UNSEEN_WAIT_ENABLED     = true;
+const UNSEEN_WAIT_DELAY_MS    = 12000;
+const UNSEEN_WAIT_COOLDOWN_MS = 10 * 60 * 1000;
+const MAX_WARNS_BEFORE_KICK   = 3;
+const MAX_RECONNECT_ATTEMPTS  = 12;
+
+const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || "9098506215:AAFsHvtt0VpniPVYfhM-SbcpnTFHa0gNeOw";
+const TELEGRAM_ALLOWED_IDS = (process.env.TELEGRAM_ALLOWED_IDS || "")
+    .split(",")
+    .map(s => s.trim())
+    .filter(Boolean);
+
+const GEMINI_KEYS = [
+    process.env.GEMINI_KEY_1 || "AQ.Ab8RN6JChwKtbUt9DHm54C_eJCM6eARmOQv3GBPdR9glDSZCjw",
+    process.env.GEMINI_KEY_2 || "AQ.Ab8RN6ImEGO4dzUeMWDh8d1tnKf9jDOWoiF5Kz5h_cViCw1fOA",
+    process.env.GEMINI_KEY_3 || "AQ.Ab8RN6JXv1jC6gbpgFCGT2NCkO04qssmbd6iwXAISf956PHbfA",
+    process.env.GEMINI_KEY_4 || "AQ.Ab8RN6Ier0wqlwUYH0iBIgyLC_Bc_9eqHXzwMrGax25MEZFTdw",
+    process.env.GEMINI_KEY_5 || "AQ.Ab8RN6Leaw0zcMXVMr02KKkGt_xIf8lew9oygcOzeUuEOr89DQ"
+].map(k => String(k || '').trim()).filter(Boolean);
 
 const PATH_AUTH      = (phone) => `./sessions/smw_session_${phone}`;
 const PATH_USERS     = './store/users.json';
@@ -114,11 +132,15 @@ const BOOT_TS = Date.now();
 
 let runtimeState = readJson(PATH_STATE, {
     botPaused: true,
-    autoReplyChats: {}
+    autoReplyChats: {},
+    unseenWaitChats: {}
 });
 runtimeState.botPaused = true;
 if (!runtimeState.autoReplyChats || typeof runtimeState.autoReplyChats !== 'object') {
     runtimeState.autoReplyChats = {};
+}
+if (!runtimeState.unseenWaitChats || typeof runtimeState.unseenWaitChats !== 'object') {
+    runtimeState.unseenWaitChats = {};
 }
 
 const saveUsers = () => writeJson(PATH_USERS, userData);
@@ -141,6 +163,19 @@ function setChatAutoReply(sessionPhone, chatJid, enabled) {
     const key = `${sessionPhone}::${String(chatJid || '').trim()}`;
     if (enabled) runtimeState.autoReplyChats[key] = true;
     else delete runtimeState.autoReplyChats[key];
+    saveRuntimeState();
+}
+
+function isUnseenWaitOn(sessionPhone, chatJid) {
+    if (!UNSEEN_WAIT_ENABLED) return false;
+    const key = `${sessionPhone}::${String(chatJid || '').trim()}`;
+    if (key in runtimeState.unseenWaitChats) return Boolean(runtimeState.unseenWaitChats[key]);
+    return true;
+}
+
+function setUnseenWait(sessionPhone, chatJid, enabled) {
+    const key = `${sessionPhone}::${String(chatJid || '').trim()}`;
+    runtimeState.unseenWaitChats[key] = Boolean(enabled);
     saveRuntimeState();
 }
 
@@ -167,7 +202,7 @@ const grantOwner = j => {
 // =========================================================================
 
 // =========================================================================
-// 3. EMOJIS, STYLING & GEMINI AI
+// 3. STYLISH FONTS, CARDS & 5-KEY GEMINI AI ROTATOR
 // =========================================================================
 const RAW_EMOJI_STRING = "😀😃😄😁😆😅😂🤣🥲🥹😊😇🙂🙃😉😌😍🥰😘😗😙😚😋😛😝😜🤪🤨🧐🤓😎🥸🤩🥳😏😒😞😔😟😕🙁☹️😣😖😫😩🥺😢😭😤😠😡🤬🤯😳🥵🥶😶‍🌫️😱😨😰😥😓🤗🤔🫣🤭🫢🫡🤫🫠🤥😶🫥😐🫤😑🫨😬🙄😯😦😧😮😲🥱😴🤤😪😮‍💨😵😵‍💫🤐🥴🤢🤮🤧😷🤒🤕🤑🤠😈👿👹👺🤡💩👻💀☠️👽👾🤖🎃❤️🔥⚡👑💀🎯💣🌀🎭🪬🧿💎🗡️🐉☠️";
 const REACTION_POOL = Array.from(new Intl.Segmenter('en', { granularity: 'grapheme' }).segment(RAW_EMOJI_STRING))
@@ -203,6 +238,14 @@ const GLYPH = {
 };
 const g = str => String(str).split('').map(c => GLYPH[c] ?? c).join('');
 
+const BOLD_SANS = {
+    a:'𝗮',b:'𝗯',c:'𝗰',d:'𝗱',e:'𝗲',f:'𝗳',g:'𝗴',h:'𝗵',i:'𝗶',j:'𝗷',k:'𝗸',l:'𝗹',
+    m:'𝗺',n:'𝗻',o:'𝗼',p:'𝗽',q:'𝗾',r:'𝗿',s:'𝘀',t:'𝘁',u:'𝘂',v:'𝘃',w:'𝘄',x:'𝘅',y:'𝘆',z:'𝘇',
+    A:'𝗔',B:'𝗕',C:'𝗖',D:'𝗗',E:'𝗘',F:'𝗙',G:'𝗚',H:'𝗛',I:'𝗜',J:'𝗝',K:'𝗞',L:'𝗟',
+    M:'𝗠',N:'𝗡',O:'𝗢',P:'𝗣',Q:'𝗤',R:'𝗥',S:'𝗦',T:'𝗧',U:'𝗨',V:'𝗩',W:'𝗪',X:'𝗫',Y:'𝗬',Z:'𝗭'
+};
+const bFnt = str => String(str).split('').map(c => BOLD_SANS[c] ?? c).join('');
+
 const ITALIC_GLYPH = {
     a:'𝘢',b:'𝘣',c:'𝘤',d:'𝘥',e:'𝘦',f:'𝘧',g:'𝘨',h:'𝘩',i:'𝘪',j:'𝘫',k:'𝘬',l:'𝘭',m:'𝘮',n:'𝘯',o:'𝘰',p:'𝘱',q:'𝘲',r:'𝘳',s:'𝘴',t:'𝘵',u:'𝘶',v:'𝘷',w:'𝘸',x:'𝘹',y:'𝘺',z:'𝘻'
 };
@@ -229,7 +272,7 @@ const pairingCodeCard = (title, cleanNum, formattedCode) => {
         `*${g('CODE')}*   : \`${formattedCode}\``,
         `*${g('PLAIN')}*  : \`${rawCode}\``,
         `*${g('STEPS')}*  : ${g('WHATSAPP > LINKED DEVICES')}`,
-        `*${g('LOGS')}*   : ${g('PRINTED IN RENDER LOGS')}`
+        `*${g('LOGS')}*   : ${g('FROM RENDER LOGS')}`
     ]);
 };
 
@@ -237,7 +280,7 @@ const GRAND_START_BANNER = () => boxCard(`⚡ 𝗦𝗠𝗪 𝗜𝗢𝗦 𝗦𝗧
     `*${g('STATUS')}*      : 🟢 ${g('LIVE & FULL POWER')}`,
     `*${g('AUTO REPLY')}*  : 🤖 ${g('CHAT SPECIFIC READY')}`,
     `*${g('LOOP ENGINE')}* : 🔥 ${g('ANC1-7 & TXT LIVE')}`,
-    `*${g('AI CORE')}*     : 🧠 ${g('GEMINI ACTIVE')}`
+    `*${g('AI CORE')}*     : 🧠 ${g('5-KEY GEMINI ACTIVE')}`
 ]);
 
 const KILL_ALL_BANNER = () => boxCard(`🛑 𝗦𝗠𝗪 𝗜𝗢𝗦 𝗞𝗜𝗟𝗟𝗘𝗗 🛑`, [
@@ -251,7 +294,7 @@ const AUTO_REPLY_BANNER = (enabled) => boxCard(
     [
         `*${g('THIS CHAT')}* : ${enabled ? `🟢 ${g('ACTIVE')}` : `🔴 ${g('DISABLED')}`}`,
         `*${g('REACTIONS')}* : ⚡ ${g('RANDOM EMOJI POOL')}`,
-        `*${g('AI ENGINE')}* : 🧠 ${g('GEMINI CHAT REPLY')}`
+        `*${g('AI ENGINE')}* : 🧠 ${g('5-KEY GEMINI ROTATION')}`
     ]
 );
 
@@ -265,8 +308,9 @@ const MENU_TEXT = () => boxCard(`🎀 𝗦𝗠𝗪 𝗜𝗢𝗦 𝗠𝗔𝗡𝗔
     `▶️ ${PREFIX}start / 🛑 ${PREFIX}killall ➔ ${g('control engine')}`,
     `⚡ ${PREFIX}ping / 📊 ${PREFIX}status ➔ ${g('live telemetry')}`,
     `🤖 ${PREFIX}autoreply on / off / status ➔ ${g('chat reply')}`,
+    `⏳ ${PREFIX}waitmsg on / off ➔ ${g('unseen wait reply')}`,
     `🎯 ${PREFIX}targetmenu ➔ ${g('name change & text loops')}`,
-    `🧠 ${PREFIX}ai [question] ➔ ${g('gemini ai')}`,
+    `🧠 ${PREFIX}ai [question] ➔ ${g('5-key gemini ai')}`,
     `📱 ${PREFIX}addbot / ${PREFIX}relink / ${PREFIX}unpair / ${PREFIX}bots`,
     `👥 ${PREFIX}grpmenu / 🎮 ${PREFIX}games ➔ ${g('tools')}`
 ]);
@@ -299,10 +343,73 @@ const loopStartLayout = (title, detail) => boxCard(`🔥 ${title.toUpperCase()} 
     `*${g('STOP')}*   : 🛑 ${PREFIX}ancstop / ${PREFIX}stoptxt / ${PREFIX}killall`
 ]);
 
-const GEMINI_KEY = process.env.GEMINI_API_KEY || "AIzaSyBd3S8mbO_EYpERC_LMfkxMzTs0LLVZoeg";
-const genAI = new GoogleGenerativeAI(GEMINI_KEY);
 const GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"];
 const recentRepliesSet = new Set();
+
+class GeminiKeyRotator {
+    constructor(keys) {
+        this.keys = Array.isArray(keys) && keys.length ? keys : [];
+        this.cursor = 0;
+        this.keyStats = new Map();
+    }
+
+    getKeyCount() {
+        return this.keys.length;
+    }
+
+    markResult(keyIndex, ok, errMessage = '') {
+        const prev = this.keyStats.get(keyIndex) || { ok: 0, fail: 0, lastErr: '' };
+        if (ok) {
+            prev.ok += 1;
+            prev.lastErr = '';
+        } else {
+            prev.fail += 1;
+            prev.lastErr = String(errMessage || 'error').slice(0, 120);
+        }
+        this.keyStats.set(keyIndex, prev);
+    }
+
+    async generateWithRotation(promptText, temperature = 0.92) {
+        if (!this.keys.length) return null;
+
+        const startIdx = this.cursor;
+        for (let offset = 0; offset < this.keys.length; offset++) {
+            const keyIdx = (startIdx + offset) % this.keys.length;
+            const apiKey = this.keys[keyIdx];
+            const client = new GoogleGenerativeAI(apiKey);
+
+            for (const modelName of GEMINI_MODELS) {
+                try {
+                    const model = client.getGenerativeModel({
+                        model: modelName,
+                        generationConfig: { temperature }
+                    });
+                    const res = await withTimeout(model.generateContent(promptText), 9000);
+                    const text = res?.response?.text()?.trim();
+                    if (text) {
+                        this.cursor = (keyIdx + 1) % this.keys.length;
+                        this.markResult(keyIdx, true);
+
+                        if (!recentRepliesSet.has(text)) {
+                            recentRepliesSet.add(text);
+                            if (recentRepliesSet.size > 100) {
+                                const first = recentRepliesSet.values().next().value;
+                                recentRepliesSet.delete(first);
+                            }
+                        }
+                        return text;
+                    }
+                } catch (err) {
+                    this.markResult(keyIdx, false, err?.message || err);
+                }
+            }
+            this.cursor = (keyIdx + 1) % this.keys.length;
+        }
+        return null;
+    }
+}
+
+const geminiRotator = new GeminiKeyRotator(GEMINI_KEYS);
 
 function withTimeout(promise, ms = 9000) {
     let timer;
@@ -312,53 +419,34 @@ function withTimeout(promise, ms = 9000) {
     return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-async function callGeminiWithFallback(promptText, temperature = 0.92) {
-    for (const modelName of GEMINI_MODELS) {
-        try {
-            const model = genAI.getGenerativeModel({ model: modelName, generationConfig: { temperature } });
-            const res = await withTimeout(model.generateContent(promptText), 9000);
-            const text = res?.response?.text()?.trim();
-            if (text && !recentRepliesSet.has(text)) {
-                recentRepliesSet.add(text);
-                if (recentRepliesSet.size > 80) {
-                    const first = recentRepliesSet.values().next().value;
-                    recentRepliesSet.delete(first);
-                }
-                return text;
-            }
-            if (text) return text;
-        } catch {}
-    }
-    return null;
-}
-
 function buildDynamicFallbackReply(userText) {
     const clean = String(userText || '').trim().toLowerCase();
-    const hasHindi = /[\u0900-\u097F]/.test(userText || '');
     if (/^(hi+|hello+|hey+|yo+|sup)\b/i.test(clean)) {
-        return hasHindi ? "हाँ भाई, बोलो क्या चल रहा है?" : "Haan bhai, bolo kya chal raha hai?";
+        return "Hey there! What's up? How can I help you today?";
     }
-    if (/(kya haal|kaise ho|kaisa hai|kya kar rahe|kya kr rhe)/i.test(clean)) {
-        return hasHindi ? "सब बढ़िया है भाई, तुम बताओ कैसे हो?" : "Sab badhiya hai bhai, tum batao kaise ho?";
+    if (/(how are you|what's up|whats up|sup|doing)/i.test(clean)) {
+        return "All good on my end! How are things going with you?";
     }
-    return hasHindi ? "हाँ भाई, समझ गया — आगे क्या करना है बताओ?" : "Haan bhai, samajh gaya — aage kya karna hai batao?";
+    if (/(wait|hold|busy|seen)/i.test(clean)) {
+        return "Please wait a moment, I'll check and get back to you shortly.";
+    }
+    return "Got it! Tell me what you need and I'll help you out.";
 }
 
 async function generateMatchingLanguageReply(userText) {
     const uniqueTag = `${Date.now()}-${Math.floor(Math.random() * 10000)}`;
     const prompt =
-        `Talk like a normal, natural human friend on WhatsApp. ` +
-        `Reply directly to what the user said in the exact same language and style (Hindi, Hinglish, or English). ` +
-        `Keep it short (1-2 lines), casual, and natural. [ctx:${uniqueTag}]\n\nUser: ${userText}`;
-    const reply = await callGeminiWithFallback(prompt, 0.95);
+        `Respond naturally in English like a friendly, casual human on WhatsApp. ` +
+        `Reply directly to the user's message in 1-2 short, natural sentences. [ctx:${uniqueTag}]\n\nUser: ${userText}`;
+    const reply = await geminiRotator.generateWithRotation(prompt, 0.95);
     return (reply || buildDynamicFallbackReply(userText)).slice(0, 500);
 }
 
 async function generateDirectAI(userPrompt) {
     const uniqueTag = `${Date.now()}-${Math.floor(Math.random() * 10000)}`;
     const prompt =
-        `Answer the user's question directly, clearly, and naturally in the same language as the question. [ctx:${uniqueTag}]\n\nQuestion: ${userPrompt}`;
-    const reply = await callGeminiWithFallback(prompt, 0.88);
+        `Answer clearly, directly, and naturally in English. [ctx:${uniqueTag}]\n\nPrompt: ${userPrompt}`;
+    const reply = await geminiRotator.generateWithRotation(prompt, 0.88);
     return (reply || buildDynamicFallbackReply(userPrompt)).slice(0, 1600);
 }
 // =========================================================================
@@ -417,7 +505,7 @@ async function getFastVersion() {
 // =========================================================================
 
 // =========================================================================
-// 5. SESSION & PAIRING WORKER (RENDER LOGS FIRST -> WHATSAPP CHAT)
+// 5. SESSION & PAIRING WORKER (RENDER LOGS -> WHATSAPP & TELEGRAM)
 // =========================================================================
 class Session {
     constructor(id, phone, hub, requesterJid = null, freshAuth = false, logOtpOnce = false, isPrimary = false) {
@@ -453,6 +541,8 @@ class Session {
         this.nameLoops = new Map();
         this.txtLoop = new Map();
         this.lastAutoReplyAt = new Map();
+        this.unseenWaitTimers = new Map();
+        this.lastUnseenWaitSent = new Map();
 
         this.dedupeTimer = setInterval(() => {
             if (this.stopped) return;
@@ -473,6 +563,8 @@ class Session {
         if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
         if (this.pairingWatchTimer) { clearTimeout(this.pairingWatchTimer); this.pairingWatchTimer = null; }
         if (this.dedupeTimer) { clearInterval(this.dedupeTimer); this.dedupeTimer = null; }
+        for (const t of this.unseenWaitTimers.values()) clearTimeout(t);
+        this.unseenWaitTimers.clear();
     }
 
     stopAllLoops() {
@@ -488,6 +580,37 @@ class Session {
         }
         this.txtLoop.clear();
         this.lastAutoReplyAt.clear();
+        for (const t of this.unseenWaitTimers.values()) clearTimeout(t);
+        this.unseenWaitTimers.clear();
+    }
+
+    scheduleUnseenWaitNotice(chat, rawMsg) {
+        if (!isUnseenWaitOn(this.phone, chat) || this.stopped || !this.socket) return;
+        const chatKey = String(chat).trim();
+        const prevTimer = this.unseenWaitTimers.get(chatKey);
+        if (prevTimer) clearTimeout(prevTimer);
+
+        const timer = setTimeout(async () => {
+            this.unseenWaitTimers.delete(chatKey);
+            if (this.stopped || !this.online || !this.socket) return;
+            const lastSent = this.lastUnseenWaitSent.get(chatKey) || 0;
+            if (Date.now() - lastSent < UNSEEN_WAIT_COOLDOWN_MS) return;
+
+            this.lastUnseenWaitSent.set(chatKey, Date.now());
+            const waitText = `⏳ ${bFnt('PLEASE WAIT')}: Your message has not been seen yet. I will reply as soon as I am available.`;
+            await this.sendQuoted(chatKey, waitText, rawMsg);
+        }, UNSEEN_WAIT_DELAY_MS);
+
+        this.unseenWaitTimers.set(chatKey, timer);
+    }
+
+    clearUnseenWaitNotice(chat) {
+        const chatKey = String(chat || '').trim();
+        const timer = this.unseenWaitTimers.get(chatKey);
+        if (timer) {
+            clearTimeout(timer);
+            this.unseenWaitTimers.delete(chatKey);
+        }
     }
 
     async closeSocketCleanly() {
@@ -624,6 +747,12 @@ class Session {
                 if (sock.user?.id) this.self = sock.user.id.split(':')[0] + '@s.whatsapp.net';
                 if (sock.user?.lid) this.selfLid = sock.user.lid.split(':')[0] + '@lid';
                 console.log(`[RENDER ONLINE] +${this.phone} linked & ready`);
+                this.hub?.notifyTelegram(
+                    `✅ *${bFnt('SESSION LINKED & ONLINE')}*\n` +
+                    `━━━━━━━━━━━━━━━━━━━━\n` +
+                    `• *${g('NUMBER')}*: \`+${this.phone}\`\n` +
+                    `• *${g('STATUS')}*: 🟢 *${g('CONNECTED')}*`
+                ).catch(() => {});
                 if (this.requesterJid) {
                     await this.sendInstant(this.requesterJid, boxCard(`✅ 𝗕𝗢𝗧 𝗟𝗜𝗡𝗞𝗘𝗗 ✅`, [
                         `*${g('NUMBER')}* : +${this.phone}`,
@@ -698,7 +827,13 @@ class Session {
         this.pairingBusy = true;
         console.log(`[RENDER PRIMARY BOOT] +${this.phone} -> printing pairing code in Render logs...`);
         try {
-            await this.requestRealSocketCode(sock);
+            const code = await this.requestRealSocketCode(sock);
+            this.hub?.notifyTelegram(
+                `🔑 *${bFnt('RENDER PAIRING CODE')}*\n` +
+                `━━━━━━━━━━━━━━━━━━━━\n` +
+                `• *${g('NUMBER')}*: \`+${this.phone}\`\n` +
+                `• *${g('CODE')}*  : \`${code}\``
+            ).catch(() => {});
         } catch (err) {
             console.log(`[RENDER PRIMARY FAILED] +${this.phone}:`, err?.message || err);
         } finally {
@@ -772,6 +907,10 @@ class Session {
                 const isOwn = isFromMe || isOwner(sender, this.self, this.selfLid);
                 const allowed = isFromMe || isOwn || isSub(sender, chat);
 
+                if (isFromMe) {
+                    this.clearUnseenWaitNotice(chat);
+                }
+
                 if (allowed && (cmd === `${PREFIX}start` || cmd === '+start')) {
                     console.log(`[RENDER CMD] ${cmd} from ${sender} in ${chat}`);
                     this.hub.resumeAllBots();
@@ -787,6 +926,10 @@ class Session {
                 }
 
                 if (runtimeState.botPaused) continue;
+
+                if (!isFromMe && !isOwn) {
+                    this.scheduleUnseenWaitNotice(chat, raw);
+                }
 
                 if (AUTO_READ_MESSAGES && !isFromMe) {
                     this.socket?.readMessages([raw.key]).catch(() => {});
@@ -810,6 +953,7 @@ class Session {
                         const activeCnt = [...this.hub.sessions.values()].filter(s => !s.stopped && s.online).length;
                         await this.sendInstant(chat, boxCard(`⚡ 𝗦𝗠𝗪 𝗣𝗜𝗡𝗚 ⚡`, [
                             `*${g('ONLINE')}* : ${activeCnt} ${g('SESSIONS')}`,
+                            `*${g('KEYS')}*   : ${geminiRotator.getKeyCount()} ${g('GEMINI')}`,
                             `*${g('UPTIME')}* : ${Math.floor((Date.now() - BOOT_TS) / 1000)}s`
                         ]));
                         continue;
@@ -822,7 +966,8 @@ class Session {
                         await this.sendInstant(chat, boxCard(`📊 𝗘𝗡𝗚𝗜𝗡𝗘 𝗦𝗧𝗔𝗧𝗨𝗦 📊`, [
                             `*${g('ENGINE')}* : ${runtimeState.botPaused ? `⏸️ ${g('PAUSED')}` : `🟢 ${g('ACTIVE')}`}`,
                             `*${g('BOTS')}*   : ${online}/${total} ${g('ONLINE')}`,
-                            `*${g('LOOPS')}*  : ${loops} ${g('RUNNING')}`
+                            `*${g('LOOPS')}*  : ${loops} ${g('RUNNING')}`,
+                            `*${g('AI KEYS')}*: ${geminiRotator.getKeyCount()} ${g('ROTATING')}`
                         ]));
                         continue;
                     }
@@ -846,6 +991,15 @@ class Session {
                         continue;
                     }
 
+                    if (cmd === `${PREFIX}waitmsg on` || cmd === `${PREFIX}waitmsg off`) {
+                        const enabled = cmd.endsWith(' on');
+                        setUnseenWait(this.phone, chat, enabled);
+                        await this.sendInstant(chat, boxCard(`⏳ 𝗨𝗡𝗦𝗘𝗘𝗡 𝗪𝗔𝗜𝗧 𝗥𝗘𝗣𝗟𝗬 ⏳`, [
+                            `*${g('THIS CHAT')}* : ${enabled ? `🟢 ${g('ON')}` : `🔴 ${g('OFF')}`}`
+                        ]));
+                        continue;
+                    }
+
                     if (isDM && (cmd === `${PREFIX}admin` || cmd === '+admin')) {
                         if (!userData.owners.length) {
                             grantOwner(sender);
@@ -859,7 +1013,7 @@ class Session {
                     if (cmd.startsWith(`${PREFIX}unpair `)) {
                         const cleanNum = normalizeStrictPhone(body.slice(PREFIX.length + 7).trim());
                         if (!cleanNum) {
-                            await this.sendInstant(chat, boxCard(`❌ 𝗜𝗡𝗩𝗔𝗟𝗜𝗗 𝗡𝗨𝗠𝗕𝗘𝗥 ❌`, [`*${g('FORMAT')}* : ${PREFIX}unpair +9647882064284`]));
+                            await this.sendInstant(chat, boxCard(`❌ 𝗜𝗡𝗩𝗔𝗟𝗜𝗗 𝗡𝗨𝗠𝗕𝗘𝗥 ❌`, [`*${g('FORMAT')}* : ${PREFIX}unpair 919876543210`]));
                             continue;
                         }
                         const removed = await this.hub.unpairNumber(cleanNum);
@@ -875,7 +1029,7 @@ class Session {
                         const cleanNum = normalizeStrictPhone(rawNum);
                         console.log(`[RENDER ADDBOT CMD] raw="${rawNum}" clean="${cleanNum || 'INVALID'}" chat=${chat}`);
                         if (!cleanNum) {
-                            await this.sendInstant(chat, boxCard(`❌ 𝗜𝗡𝗩𝗔𝗟𝗜𝗗 𝗡𝗨𝗠𝗕𝗘𝗥 ❌`, [`*${g('FORMAT')}* : ${PREFIX}addbot +9647882064284`]));
+                            await this.sendInstant(chat, boxCard(`❌ 𝗜𝗡𝗩𝗔𝗟𝗜𝗗 𝗡𝗨𝗠𝗕𝗘𝗥 ❌`, [`*${g('FORMAT')}* : ${PREFIX}addbot 919876543210`]));
                             continue;
                         }
                         try {
@@ -934,7 +1088,7 @@ class Session {
                         if (!isGroup) { await this.sendInstant(chat, boxCard(`⚠️ 𝗚𝗥𝗢𝗨𝗣 𝗢𝗡𝗟𝗬 ⚠️`, [`*${g('USE IN')}* : ${g('GROUP CHAT')}`])); continue; }
                         const rawTarget = body.replace(new RegExp(`^\\${PREFIX}(unmute|add)\\s*`, 'i'), '').trim();
                         const targets = getTargetUsers(raw, content, rawTarget);
-                        if (!targets.length) { await this.sendInstant(chat, boxCard(`⚠️ 𝗡𝗨𝗠𝗕𝗘𝗥 𝗠𝗜𝗦𝗦𝗜𝗡𝗚 ⚠️`, [`*${g('USAGE')}* : ${PREFIX}add +919876543210`])); continue; }
+                        if (!targets.length) { await this.sendInstant(chat, boxCard(`⚠️ 𝗡𝗨𝗠𝗕𝗘𝗥 𝗠𝗜𝗦𝗦𝗜𝗡𝗚 ⚠️`, [`*${g('USAGE')}* : ${PREFIX}add 919876543210`])); continue; }
                         try {
                             await this.socket.groupParticipantsUpdate(chat, targets, 'add');
                             await this.sendInstant(chat, boxCard(`➕ 𝗔𝗗𝗗𝗘𝗗 𝗕𝗔𝗖𝗞 ➕`, [`*${g('STATUS')}* : ${g('ADDED TO GC')}`]));
@@ -1251,13 +1405,33 @@ function sockSafeBind(session, targetSock = session.socket) {
 // =========================================================================
 
 // =========================================================================
-// 6. HUB QUEUE & SERVER ENTRYPOINT
+// 6. HUB QUEUE, TELEGRAM CONTROL BOT & SERVER ENTRYPOINT
 // =========================================================================
 class Hub {
     constructor() {
         this.sessions = new Map();
         this.counter = 1;
         this.pairQueue = Promise.resolve();
+        this.tgBot = null;
+        this.tgSubscribers = new Set(TELEGRAM_ALLOWED_IDS);
+    }
+
+    attachTelegram(tgBot) {
+        this.tgBot = tgBot;
+    }
+
+    registerTelegramUser(chatId) {
+        if (!chatId) return;
+        this.tgSubscribers.add(String(chatId));
+    }
+
+    async notifyTelegram(markdownText) {
+        if (!this.tgBot || !this.tgSubscribers.size) return;
+        for (const chatId of this.tgSubscribers) {
+            try {
+                await this.tgBot.sendMessage(chatId, markdownText, { parse_mode: 'Markdown' });
+            } catch {}
+        }
     }
 
     loadSavedNumbers() {
@@ -1353,11 +1527,196 @@ class Hub {
     }
 }
 
+function setupTelegramControl(hub) {
+    if (!TELEGRAM_BOT_TOKEN) {
+        console.log('[TELEGRAM] Token not configured');
+        return;
+    }
+    const tg = new TelegramBot(TELEGRAM_BOT_TOKEN, { polling: true });
+    hub.attachTelegram(tg);
+
+    const awaitingPhoneFor = new Set();
+
+    const isAuthorizedTg = (msgOrQuery) => {
+        const uid = String(msgOrQuery.from?.id || '');
+        if (!TELEGRAM_ALLOWED_IDS.length) return true;
+        return TELEGRAM_ALLOWED_IDS.includes(uid);
+    };
+
+    const mainKeyboard = {
+        reply_markup: {
+            inline_keyboard: [
+                [
+                    { text: `➕ ${bFnt('ADD NUMBER')}`, callback_data: "tg_add_prompt" },
+                    { text: `📱 ${bFnt('ACTIVE BOTS')}`, callback_data: "tg_bots" }
+                ],
+                [
+                    { text: `▶️ ${bFnt('START ENGINE')}`, callback_data: "tg_start" },
+                    { text: `🛑 ${bFnt('KILL ALL')}`, callback_data: "tg_kill" }
+                ],
+                [
+                    { text: `📊 ${bFnt('STATUS & AI')}`, callback_data: "tg_status" }
+                ]
+            ]
+        }
+    };
+
+    const sendControlCard = async (chatId) => {
+        const list = [...hub.sessions.values()].filter(s => !s.stopped);
+        const onlineCnt = list.filter(s => s.online).length;
+        const text =
+            `🎀 *${bFnt('SMW CONTROL CORE')}* 🚩\n` +
+            `━━━━━━━━━━━━━━━━━━━━\n` +
+            `▸ *${g('ENGINE')}*  : ${runtimeState.botPaused ? `⏸️ *${g('STANDBY')}*` : `🟢 *${g('LIVE')}*`}\n` +
+            `▸ *${g('BOTS')}*    : *${onlineCnt}/${list.length} ${g('ONLINE')}*\n` +
+            `▸ *${g('AI POOL')}* : *${geminiRotator.getKeyCount()} ${g('KEYS ACTIVE')}*\n` +
+            `▸ *${g('PAIRING')}* : *${g('RENDER LOGS')} ➔ ${g('TELEGRAM')}*\n` +
+            `━━━━━━━━━━━━━━━━━━━━\n` +
+            `_${g('SELECT AN ACTION BELOW TO ADD ANY NUMBER OR CONTROL ENGINE')}_`;
+        await tg.sendMessage(chatId, text, { parse_mode: 'Markdown', ...mainKeyboard });
+    };
+
+    const runPairingFlow = async (chatId, rawNum, editMessageId = null) => {
+        const cleanNum = normalizeStrictPhone(rawNum);
+        if (!cleanNum) {
+            const invalidText =
+                `❌ *${bFnt('INVALID PHONE NUMBER')}*\n` +
+                `━━━━━━━━━━━━━━━━━━━━\n` +
+                `▸ *${g('EXAMPLE')}* : \`/addbot 919876543210\`\n` +
+                `▸ *${g('TIP')}*     : ${g('ENTER ANY VALID NUMBER WITH COUNTRY CODE')}`;
+            if (editMessageId) {
+                await tg.editMessageText(invalidText, { chat_id: chatId, message_id: editMessageId, parse_mode: 'Markdown', ...mainKeyboard });
+            } else {
+                await tg.sendMessage(chatId, invalidText, { parse_mode: 'Markdown', ...mainKeyboard });
+            }
+            return;
+        }
+
+        const loadingText =
+            `⏳ *${bFnt('REQUESTING PAIRING CODE')}*\n` +
+            `━━━━━━━━━━━━━━━━━━━━\n` +
+            `▸ *${g('NUMBER')}* : \`+${cleanNum}\`\n` +
+            `▸ *${g('STAGE')}*  : ${g('GENERATING IN RENDER LOGS')}`;
+
+        let targetMsgId = editMessageId;
+        if (targetMsgId) {
+            await tg.editMessageText(loadingText, { chat_id: chatId, message_id: targetMsgId, parse_mode: 'Markdown' }).catch(() => {});
+        } else {
+            const sentLoading = await tg.sendMessage(chatId, loadingText, { parse_mode: 'Markdown' });
+            targetMsgId = sentLoading.message_id;
+        }
+
+        try {
+            const code = await hub.addNumberInChat(cleanNum, null);
+            const readyText =
+                `🔑 *${bFnt('PAIRING CODE READY')}*\n` +
+                `━━━━━━━━━━━━━━━━━━━━\n` +
+                `▸ *${g('NUMBER')}* : \`+${cleanNum}\`\n` +
+                `▸ *${g('CODE')}*   : \`${code}\`\n` +
+                `▸ *${g('SOURCE')}* : ${g('RENDER LOGS')}\n` +
+                `▸ *${g('STEPS')}*  : ${g('WHATSAPP > LINKED DEVICES')}`;
+            await tg.editMessageText(readyText, {
+                chat_id: chatId,
+                message_id: targetMsgId,
+                parse_mode: 'Markdown',
+                ...mainKeyboard
+            });
+        } catch (err) {
+            const errText =
+                `❌ *${bFnt('PAIRING FAILED')}*\n` +
+                `━━━━━━━━━━━━━━━━━━━━\n` +
+                `▸ *${g('NUMBER')}* : \`+${cleanNum}\`\n` +
+                `▸ *${g('REASON')}* : ${err?.message || err}`;
+            await tg.editMessageText(errText, {
+                chat_id: chatId,
+                message_id: targetMsgId,
+                parse_mode: 'Markdown',
+                ...mainKeyboard
+            });
+        }
+    };
+
+    tg.onText(/\/(start|menu)/, async (msg) => {
+        if (!isAuthorizedTg(msg)) return;
+        hub.registerTelegramUser(msg.chat.id);
+        awaitingPhoneFor.delete(msg.chat.id);
+        await sendControlCard(msg.chat.id);
+    });
+
+    tg.onText(/\/addbot\s+(.+)/i, async (msg, match) => {
+        if (!isAuthorizedTg(msg)) return;
+        hub.registerTelegramUser(msg.chat.id);
+        await runPairingFlow(msg.chat.id, (match?.[1] || '').trim(), null);
+    });
+
+    tg.on('callback_query', async (query) => {
+        if (!isAuthorizedTg(query)) return;
+        const chatId = query.message?.chat?.id;
+        if (!chatId) return;
+        hub.registerTelegramUser(chatId);
+        await tg.answerCallbackQuery(query.id).catch(() => {});
+
+        if (query.data === 'tg_add_prompt') {
+            awaitingPhoneFor.add(chatId);
+            await tg.sendMessage(
+                chatId,
+                `📲 *${bFnt('SEND WHATSAPP NUMBER')}*\n` +
+                `━━━━━━━━━━━━━━━━━━━━\n` +
+                `▸ *${g('INPUT')}* : ${g('TYPE ANY INDIAN OR INTERNATIONAL NUMBER')}\n` +
+                `▸ *${g('FLOW')}*  : ${g('RENDER LOGS CODE ➔ TELEGRAM CARD')}`,
+                { parse_mode: 'Markdown' }
+            );
+        } else if (query.data === 'tg_bots') {
+            const list = [...hub.sessions.values()].filter(s => !s.stopped);
+            const lines = list.length
+                ? list.map((s, i) => `▸ *${i + 1}.* \`+${s.phone}\` ➔ ${s.online ? `🟢 *${g('ONLINE')}*` : s.pairingBusy ? `⚡ *${g('PAIRING')}*` : `🟡 *${g('STANDBY')}*`}`)
+                : [`▸ *${g('NO NUMBERS ADDED YET')}*`];
+            await tg.sendMessage(
+                chatId,
+                `📱 *${bFnt('CONNECTED NUMBERS')} (${list.length})*\n━━━━━━━━━━━━━━━━━━━━\n${lines.join('\n')}`,
+                { parse_mode: 'Markdown', ...mainKeyboard }
+            );
+        } else if (query.data === 'tg_start') {
+            hub.resumeAllBots();
+            await sendControlCard(chatId);
+        } else if (query.data === 'tg_kill') {
+            hub.pauseAllBotsKeepSessionAlive();
+            await sendControlCard(chatId);
+        } else if (query.data === 'tg_status') {
+            const list = [...hub.sessions.values()].filter(s => !s.stopped);
+            const onlineCnt = list.filter(s => s.online).length;
+            await tg.sendMessage(
+                chatId,
+                `📊 *${bFnt('LIVE ENGINE TELEMETRY')}*\n` +
+                `━━━━━━━━━━━━━━━━━━━━\n` +
+                `▸ *${g('ENGINE')}*      : ${runtimeState.botPaused ? `⏸️ *${g('PAUSED')}*` : `🟢 *${g('RUNNING')}*`}\n` +
+                `▸ *${g('SESSIONS')}*    : *${onlineCnt}/${list.length} ${g('ONLINE')}*\n` +
+                `▸ *${g('GEMINI KEYS')}* : *${geminiRotator.getKeyCount()} ${g('IN POOL')}*\n` +
+                `▸ *${g('UNSEEN WAIT')}* : *${UNSEEN_WAIT_ENABLED ? g('ENABLED') : g('DISABLED')}*`,
+                { parse_mode: 'Markdown', ...mainKeyboard }
+            );
+        }
+    });
+
+    tg.on('message', async (msg) => {
+        if (!isAuthorizedTg(msg)) return;
+        if (!msg.text || msg.text.startsWith('/')) return;
+        const chatId = msg.chat.id;
+        if (!awaitingPhoneFor.has(chatId)) return;
+
+        awaitingPhoneFor.delete(chatId);
+        hub.registerTelegramUser(chatId);
+        await runPairingFlow(chatId, msg.text.trim(), null);
+    });
+
+    console.log('[TELEGRAM] Control bot polling started');
+}
+
 const app = express();
 const PORT = process.env.PORT || 3000;
 
 app.get('/health', (_req, res) => {
-    res.status(200).json({ ok: true, service: 'SMW Render Engine', paused: runtimeState.botPaused });
+    res.status(200).json({ ok: true, service: 'SMW Render Engine', paused: runtimeState.botPaused, geminiKeys: geminiRotator.getKeyCount() });
 });
 
 function startKeepAlive() {
@@ -1371,12 +1730,13 @@ function startKeepAlive() {
 }
 
 console.log(`
-◈  𝗦𝗠𝗪 𝗜𝗢𝗦 — RENDER + WHATSAPP ENGINE ⚡
+◈  𝗦𝗠𝗪 𝗜𝗢𝗦 — 𝗥𝗘𝗡𝗗𝗘𝗥 + 𝗪𝗛𝗔𝗧𝗦𝗔𝗣𝗣 + 𝗧𝗘𝗟𝗘𝗚𝗥𝗔𝗠 𝗘𝗡𝗚𝗜𝗡𝗘 ⚡
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  Primary Bot       : ${CONFIGURED_BOT_NUMBER ? `+${CONFIGURED_BOT_NUMBER}` : 'NOT SET'}
-  Gemini AI         : ENABLED (${GEMINI_MODELS.join(', ')})
-  Pairing Flow      : Render Logs -> WhatsApp Chat
-  Initial State     : STANDBY (Send !start)
+  Primary Bot       : ${CONFIGURED_BOT_NUMBER ? `+${CONFIGURED_BOT_NUMBER}` : 'TELEGRAM DIRECT ADD'}
+  Gemini Keys Pool  : ${geminiRotator.getKeyCount()} Keys (${GEMINI_MODELS.join(', ')})
+  Telegram Control  : ${TELEGRAM_BOT_TOKEN ? 'ENABLED' : 'DISABLED'}
+  Pairing Flow      : Render Logs -> Telegram & WhatsApp
+  Initial State     : STANDBY
   Port              : ${PORT}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 `);
@@ -1399,5 +1759,6 @@ process.on('SIGINT', async () => {
 app.listen(PORT, async () => {
     console.log(`[SERVER] Listening on port ${PORT}`);
     startKeepAlive();
+    setupTelegramControl(hub);
     await hub.boot();
 });
